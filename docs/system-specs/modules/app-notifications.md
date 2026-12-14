@@ -200,6 +200,61 @@ A Bot's message in its DM thread is a notification of its own: `dashboard/member
 
 `notification_log.sweep_expired_notifications` (`dashboard/state_parts/notification_log.py`) removes only passive notes with a positive integer `ttl` whose parseable timestamp has elapsed; ambiguous timestamps and other priorities remain. `DashboardState` invokes the sweep while loading persisted history and before each delivery. It parses a note's timestamp only once the note is passive with such a `ttl`, so a delivery parses none of the other held notes' timestamps, and a keyed note's commit (`_commit_replacement`) finds its place in one pass over the held notes; `test_notification_delivery_scans.py` pins both. The in-memory sweep becomes durable on a later full rewrite, so already-open clients retain an expired row until their next reload or refresh.
 
+### Script job offer note
+
+When an agent job's runs repeat, the cron service offers once to make it a script job
+([learn-cron-dashboard](learn-cron-dashboard.md), "Script job offer"), and
+`notifications/cron_script_offer_note.py::offer` passes the job's stored execution
+capture to the runtime's `_job_owning_app` resolver and refuses a job it names as an
+app's, so the capture's `app` counts as ownership. Otherwise it writes one keyed note
+and awaits its persistence before settling the offer. The note is a `cron` note on
+`system.cron`, so the cron channel's settings apply, with `group_key` and `key`
+`cron-script-offer:<job id>` so the job's result notes never stack over it. Its body
+says how many runs repeated and what a script job saves:
+no credits per run, and it wakes the Bot (or the chat that owns the job) only when
+something changes. It sets
+`publisher_session` to the job's owning session, so the notification bridge vets
+that session before routing the note. It sets no `slot`, because
+`useAckCronNotesInView` marks a cron note read when its slot is the chat on
+screen. `script_offer` carries the owning chat's `slot`, its `history_key`,
+the Bot's name (`bot`, from `member_identity_for_session`, empty for any other chat),
+and `job_name`, `repeated`, `runs` and `same_answer` for the prompt. The body and
+the prompt pick their wording from `same_answer`, the rule that fired: "Its last N
+successful runs gave the same answer, apart from numbers" when it is true, else "R of
+its last N successful runs look like they found nothing to do" when the no-op signal
+fires. The note's `i18n` descriptor uses `cron_script_offer_same`,
+`cron_script_offer_same_bot`, `cron_script_offer_noop` or
+`cron_script_offer_noop_bot`. They share
+`components.notifications.systemNote.cron_script_offer_title`; each has its own body
+key. Every form carries string-or-number params `name`, `runs` and `repeated`; the Bot
+forms also carry `bot`. The stored English title and body remain the fallback and equal
+the English catalog output for those params.
+That wording tells the person to review the run results rather than claiming what
+each run did. The counts are of successful runs, because the fold leaves failed
+runs out. The detail panel reads
+it only through `scriptOfferOf` and shows `CronScriptOfferBar` in place of
+`CronAckBar`: an offer carries no result to acknowledge. For the same reason the
+panel shows neither **Fix with Crew** nor **View last result** on an offer note.
+The panel reads the offer
+only from a note whose source is `system` on channel `system.cron`, so a note on an
+app's own `cron` channel never gets Convert. **Convert** puts
+`cronScriptOffer.prompt.ts`'s prompt, which names `$cron-cost-optimize` and asks
+for a draft and a plan before any job changes, in the owning chat's composer
+through `stageToMainComposer`, inside the panel's leave guard: a Bot's thread
+opens on its Members page; every other chat is opened with one awaited resume from
+its `history_key`, which returns the existing live slot without duplicating it or
+resumes a closed chat. The hand-off stages nothing when the panel closes or the
+page on screen refuses the navigation while that resume is pending. The resume
+leaves Split View so the single-chat composer consumes the hand-off. Nothing is
+sent, so the person reads the prompt and approves the
+change in that chat. **Not for this job** deletes the note; the gateway recorded
+the offer when it made it, so the job is not offered again. A decline that finishes
+after its bar unmounts does not close the note selected in its place. A failed open or
+delete keeps the panel open with an inline notice naming the button. Its agent
+hand-off runs through the panel's leave guard and closes the note once it stages.
+`CronScriptOfferBar.test.tsx` pins both buttons, both failures, the hand-off and
+the missing Acknowledge bar, Fix with Crew and View last result.
+
 ## Inline actions and grouping
 
 `NotificationPayload.validate` accepts action entries with non-empty `id` and `label`, and validates each optional action URL at the persistence trust root. `test_notification_bus.py::test_action_count_capped` and `::test_action_field_lengths_capped` pin action bounds. URL-less actions persist but do not render; `test_action_without_url_accepted` pins that contract.

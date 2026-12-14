@@ -9,6 +9,7 @@ percentages move every run reads as a job doing different work each time.
 
 from __future__ import annotations
 
+from kiro_crew.cron_service.repeat_runs import PAUSED_SKIP
 from kiro_crew.mcp_cron import _NOOP_RE as NOOP_RE
 from kiro_crew.mcp_cron import _fold_runs as fold_runs
 from kiro_crew.mcp_cron import _normalize_summary as normalize_summary
@@ -82,6 +83,10 @@ class TestFold:
         assert stats["failures"] == 3
         assert stats["noop_runs"] == 0
         assert stats["distinct_summaries"] == 0
+
+    def test_a_paused_bot_skip_counts_nowhere(self) -> None:
+        stats = fold_runs(_runs(PAUSED_SKIP, "Found one message."))
+        assert stats == fold_runs(_runs("Found one message."))
 
     def test_an_unknown_status_is_treated_as_a_run(self) -> None:
         """An absent status is the store's own default for a completed run."""
