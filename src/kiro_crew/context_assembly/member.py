@@ -419,6 +419,7 @@ def build_member_section(
     briefing_out: list[str] | None = None,
     soul_override: tuple[str, bool] | None = None,
     dashboard_state: Any = None,
+    generated_out: list[str] | None = None,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
@@ -426,6 +427,11 @@ def build_member_section(
     ``[DASHBOARD]`` block after it, exactly as they sit in the section, so a
     delivery can acknowledge them apart from the rest: both change on their own,
     the briefing on an edit and the block on every ``dashboard_save``.
+
+    ``generated_out``, when given, receives each identity line that follows a
+    switch rather than the member's own text (the writing-style line), so the
+    essentials envelope carries it on top of its cap, as it carries a prompt Kiro
+    Crew writes for its own agent.
 
     ``dashboard_state`` is the dashboard's state (``ContextBuilder.dashboard_state``),
     handed to the ``[DASHBOARD]`` block so it reads the session folds of the unit
@@ -528,6 +534,11 @@ def build_member_section(
     from kiro_crew.members import read_member_soul
 
     soul, soul_voice = read_member_soul(slug, member) if soul_override is None else soul_override
+    from kiro_crew.member_writing_style import read_writing_style
+
+    # Only whether the owner's writing style is in use reaches the section, never its text.
+    writing_style = read_writing_style(slug, member)
+    writing_style_in_use = writing_style is not None and writing_style.in_use
     from kiro_crew.member_mate_tools import binding_has_file_write, binding_has_mate_tools
 
     has_mate_tools = binding_has_mate_tools(crew, crew_key)
@@ -607,6 +618,14 @@ def build_member_section(
             # Fail closed but never silently (owner decision in docs/decisions, cases N3 and N4).
             + (_prompt(off_key) if off_key else "")
         )
+        if has_mate_tools and writing_style_in_use:
+            # Names ``restyle_as_owner``. The tool is listed in every Bot's own chat
+            # and refuses ``writing_style_off`` until the style is in use, so only
+            # this line follows the record.
+            line = _prompt("conductor.writing_style_line")
+            identity.append(line)
+            if generated_out is not None:
+                generated_out.append(line)
 
     parts = ["\n".join(identity)]
     if not desk_withheld:
@@ -787,6 +806,7 @@ def build_v2_essentials(
         context_groups, _inclusion.CONTEXT_GROUP_PROJECT
     )
     briefing: list[str] = []
+    generated_lines: list[str] = []
     identity = builder._build_member_section(
         owner,
         strict=True,
@@ -795,6 +815,7 @@ def build_v2_essentials(
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing,
         soul_override=soul_override,
+        generated_out=generated_lines,
     )
     # A validation pass measures the largest envelope any harness can build,
     # so it keeps inheritance and never reads kiro-cli's opt-out. On a normal
@@ -941,6 +962,10 @@ def build_v2_essentials(
         _essential_part_cost(source, body)
         for source, body in documents
         if source in generated_sources
+    ) + sum(
+        # Each such line joins the identity on a line of its own.
+        len(ctx._neutralize_structural_markers(line)) + 1
+        for line in generated_lines
     )
     documents, left_out = _fit_member_guides_into_envelope(
         documents, guide_sources, identity=identity, owner=owner, allowance=allowance
