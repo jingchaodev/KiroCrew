@@ -678,7 +678,30 @@ async def api_channel_approve_agent(request: web.Request) -> web.Response:
             },
             status=403,
         )
+    # ``reason``: what the person typed with a rejection, for the model to read.
+    # Taken only with a rejection, and refused before any side effect when it is
+    # not text or is too long, rather than cut. The stream task sends it only to a
+    # backend whose request takes one (``AcpEvent.takes_rejection_reason``).
+    reason = ""
+    if "reason" in body:
+        from kiro_crew.rejection_reason import rejection_reason_text
+
+        cleaned = rejection_reason_text(body["reason"])
+        if action != "rejected" or cleaned is None:
+            return web.json_response(
+                {"error": "invalid rejection reason", "code": "invalid_rejection_reason"},
+                status=400,
+            )
+        reason = cleaned
     if agent._approval_future and not agent._approval_future.done():
+        # ``message_id``: the card the press came from. A card names the approval it
+        # shows, so a press from one the agent has since replaced answers nothing,
+        # before any grant, reason or settlement; a reason is taken only so named.
+        card = body.get("message_id")
+        if (card is not None or reason) and (not card or card != agent._approval_message_id):
+            return web.json_response(
+                {"error": "no pending approval", "code": "approval_not_pending"}, status=400
+            )
         if action in ("trust_command", "trust_base"):
             # Per-command grant scoped to THIS agent, derived SERVER-SIDE
             # from the pending approval's canonical shell command (stashed by
@@ -763,6 +786,9 @@ async def api_channel_approve_agent(request: web.Request) -> web.Response:
             if not session_mode_permitted("trust"):
                 # The policy denies ``trust``: this press approves the one tool only.
                 action = "approved"
+        # Kept before the Future settles (nothing awaits in between), so the stream
+        # task the settlement wakes takes it with the Future.
+        agent._rejection_reason = reason
         agent._approval_future.set_result(action)
         if action == "trust":
             ch.trusted = True

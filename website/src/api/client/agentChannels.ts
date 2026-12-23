@@ -20,7 +20,10 @@ export function createAgentChannelsEndpoints({ post, del, patch, j, jfetch: fetc
     channelUpdateAgent: (id: string, aid: string, updates: object) => patch('/api/channels/' + encodeURIComponent(id) + '/agents/' + encodeURIComponent(aid), updates).then(j),
     channelDismissAgent: (id: string, aid: string) => del('/api/channels/' + encodeURIComponent(id) + '/agents/' + encodeURIComponent(aid)).then(j),
     channelWakeAgent: (id: string, aid: string) => post('/api/channels/' + encodeURIComponent(id) + '/agents/' + encodeURIComponent(aid) + '/wake', {}).then(j),
-    channelApproveAgent: (id: string, aid: string, action: string, pattern?: string) => post('/api/channels/' + encodeURIComponent(id) + '/agents/' + encodeURIComponent(aid) + '/approve', pattern ? { action, pattern } : { action }).then(j),
+    // `reason`: what the person typed with a rejection, sent only with one.
+    // `messageId`: the card pressed. The server answers only the approval that card
+    // shows, and takes a reason only from a card so named.
+    channelApproveAgent: (id: string, aid: string, action: string, pattern?: string, reason?: string, messageId?: string) => post('/api/channels/' + encodeURIComponent(id) + '/agents/' + encodeURIComponent(aid) + '/approve', { action, ...(reason ? { reason } : pattern ? { pattern } : {}), ...(messageId ? { message_id: messageId } : {}) }).then(j),
     channelClearContext: (id: string, scope: 'all' | 'agent', agentId?: string) => post('/api/channels/' + encodeURIComponent(id) + '/clear-context', scope === 'agent' ? { scope, agent_id: agentId } : { scope }).then(j),
   }
 

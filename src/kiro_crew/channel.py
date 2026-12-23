@@ -44,6 +44,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     TOOL_APPROVAL_TIMEOUT,
 )
+from kiro_crew.deny_notice import person_reject_kwargs
 from kiro_crew.llm_helpers import (
     CREDENTIAL_RELOAD_RETRY_NOTICE,
     SESSION_NOT_FOUND_GIVE_UP_TEXT,
@@ -357,6 +358,10 @@ class ChannelAgent:
     _pending_approval_person_only: bool = field(default=False, repr=False)
     #: The mode whose switch answered the waiting card, ``""`` when a person did.
     _approval_answered_by: str = field(default="", repr=False)
+    # The pending approval's card (its message id, once posted), which a press must name,
+    # and the reason typed with Reject (kept by the approve endpoint); cleared with the Future.
+    _approval_message_id: str = field(default="", repr=False)
+    _rejection_reason: str = field(default="", repr=False)
     # The provider's text when the last lost-session verdict was a credential
     # failure ("" otherwise), so the recovery notices can name the real cause.
     _credential_error: str = field(default="", repr=False)
@@ -1802,7 +1807,10 @@ async def _stream_task(
                     "base_command": _base_binary or "",
                     "name_grants_refused": "1" if _grants_refused else "",
                 }
+                if getattr(event, "takes_rejection_reason", False) is True:
+                    approval_meta["rejection_reason_accepted"] = "1"
                 _approval_timed_out = False
+                _why = ""  # the reason a person typed with Reject, taken with the Future
                 _approval_window = _APPROVAL_TIMEOUT_SECS
                 try:
                     # Posting and waiting are one ownership scope. If the post
@@ -1811,7 +1819,7 @@ async def _stream_task(
                     # The window is read here, inside that scope, for the same
                     # reason: a cancel while it is read still clears the Future.
                     _approval_window = await asyncio.to_thread(_channel_approval_window_secs)
-                    await channel.post(
+                    _card = await channel.post(
                         agent.id,
                         _prose,
                         from_role=agent.role,
@@ -1819,6 +1827,8 @@ async def _stream_task(
                         thread_id=thread_id,
                         meta=approval_meta,
                     )
+                    # Set before this task yields: no browser can press the card before then.
+                    agent._approval_message_id = _card.id if _card else ""
                     decision = await asyncio.wait_for(approval_future, timeout=_approval_window)
                 except asyncio.TimeoutError:
                     # Nobody answered: the HOST declines, not the reader.
@@ -1831,6 +1841,8 @@ async def _stream_task(
                         agent._approval_future = None
                         agent._pending_approval_command = ""
                         agent._pending_approval_person_only = False
+                        _why = getattr(agent, "_rejection_reason", "")
+                        agent._rejection_reason = agent._approval_message_id = ""
 
                 # Turning a mode on answered the card, or a person did.
                 person_ask.answered_by_mode(event, agent._approval_answered_by)
@@ -1888,7 +1900,7 @@ async def _stream_task(
                             cause=DENY_CAUSE_APPROVAL_TIMEOUT,
                             title=event.text or event.title or "",
                         )
-                    await client.reject_tool(event.request_id)
+                    await client.reject_tool(event.request_id, **person_reject_kwargs(event, _why))
                     continue
                 if approval_sent is False:
                     sel().log_tool_invocation(

@@ -125,7 +125,7 @@ describe('ChannelPage approval card with meta', () => {
     ])
     fireEvent.click(items[1])
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', 'trust_base', 'ls *'))
+      .toHaveBeenCalledWith('ch1', 'a1', 'trust_base', 'ls *', undefined, 'm1'))
     expect(screen.getByText('Trusted — ls commands are auto-approved for @Researcher until Kiro Crew restarts')).toBeInTheDocument()
   })
 
@@ -137,7 +137,7 @@ describe('ChannelPage approval card with meta', () => {
     fireEvent.click(screen.getByRole('button', { name: /Trust/ }))
     fireEvent.click(screen.getAllByRole('menuitem')[0])
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', 'trust_command', 'ls -la /tmp'))
+      .toHaveBeenCalledWith('ch1', 'a1', 'trust_command', 'ls -la /tmp', undefined, 'm1'))
     const chip = screen.getByText('ls -la /tmp', { selector: 'span' })
     expect(chip.parentElement!.textContent!.trim()).toBe('Trusted — ls -la /tmp is auto-approved for @Researcher until Kiro Crew restarts')
   })
@@ -151,7 +151,7 @@ describe('ChannelPage approval card with meta', () => {
     fireEvent.click(screen.getByRole('button', { name: /Trust/ }))
     fireEvent.click(screen.getAllByRole('menuitem')[item])
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', action, pattern))
+      .toHaveBeenCalledWith('ch1', 'a1', action, pattern, undefined, 'm1'))
     expect(screen.getByText("Approved this run — this host's shell setup means @Researcher will still ask each time")).toBeInTheDocument()
     expect(screen.queryByText(/auto-approved/)).not.toBeInTheDocument()
   })
@@ -166,7 +166,7 @@ describe('ChannelPage approval card with meta', () => {
     expect(screen.queryByRole('menuitem')).not.toBeInTheDocument()
     fireEvent.click(only)
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', 'trust', undefined))
+      .toHaveBeenCalledWith('ch1', 'a1', 'trust', undefined, undefined, 'm1'))
     expect(screen.getByText('Trusted — all tools in this channel are auto-approved, persists across restarts')).toBeInTheDocument()
   })
 
@@ -191,7 +191,26 @@ describe('ChannelPage approval card with meta', () => {
     expect(items[1].textContent).toContain('ls commands')
     fireEvent.click(items[1])
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', 'trust_base', 'ls *'))
+      .toHaveBeenCalledWith('ch1', 'a1', 'trust_base', 'ls *', undefined, 'm1'))
+  })
+
+  it('sends a reason typed with Reject only where the server says it reaches the model', async () => {
+    mockApi([approval(SIMPLE, { ...simpleMeta, rejection_reason_accepted: '1' })])
+    await renderPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Why? The agent reads this (optional)' }), { target: { value: 'list /var instead' } })
+    fireEvent.click(screen.getByRole('menuitem'))
+    await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
+      .toHaveBeenCalledWith('ch1', 'a1', 'rejected', undefined, 'list /var instead', 'm1'))
+  })
+
+  it('keeps the one-click Reject on a card whose server takes no reason', async () => {
+    mockApi([approval(SIMPLE, simpleMeta)])
+    await renderPage()
+    fireEvent.click(screen.getByRole('button', { name: /Reject/ }))
+    await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
+      .toHaveBeenCalledWith('ch1', 'a1', 'rejected', undefined, undefined, 'm1'))
+    expect(screen.queryByRole('textbox', { name: 'Why? The agent reads this (optional)' })).toBeNull()
   })
 })
 
