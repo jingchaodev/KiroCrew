@@ -949,4 +949,10 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "can post with its own key past the facade's scrub, before it is folded and "
         "indented into the turn.",
     ),
+    (
+        "Writing-style rewrite responses",
+        "dashboard/handlers/member_restyle.py",
+        "The rewritten draft passes the context-aware credential redactor after the "
+        "post-answer admission check and before the route returns JSON.",
+    ),
 )

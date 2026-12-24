@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     )
 
 
-def _member_slug_is_claimed(slug: str) -> bool:
+def _member_slug_is_claimed(slug: str, *, require_clean_roster: bool = False) -> bool:
     """Whether any crew in the config ON DISK NOW still derives *slug*.
 
     The authorization for removing a member's crew log, and the whole of it: not
@@ -73,10 +73,19 @@ def _member_slug_is_claimed(slug: str) -> bool:
     genuinely empty. It costs at most the ONE slug a caller is deciding -- the
     member whose record the delete already committed -- because the predicate
     answers about that slug alone and never about the tree.
+
+    *require_clean_roster* asks this load's own markers instead
+    (``slot_ownership.bot_rows_unreadable``): a config file this read could not
+    parse, or an ``agents`` section it discarded, which drops a malformed row of a
+    live crew, answers claimed. A caller deleting text only the owner wrote, which
+    no later read restores, needs a roster that was read whole, and the
+    process-wide marker an earlier unreadable file left would keep that text until
+    a restart after the file is repaired.
     """
     from kiro_crew import members as members_mod
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+    from kiro_crew.dashboard.slot_ownership import bot_rows_unreadable
 
     try:
         cfg = KiroCrewConfig.load()
@@ -88,7 +97,15 @@ def _member_slug_is_claimed(slug: str) -> bool:
             exc_info=True,
         )
         return True
-    if DEGRADED_WHOLE_CONFIG in cfg.degraded_sections:
+    if require_clean_roster:
+        if bot_rows_unreadable(cfg):
+            logger.warning(
+                "crew delete: the Bot list was not read whole, so %r cannot be shown "
+                "unclaimed; keeping its record",
+                slug,
+            )
+            return True
+    elif DEGRADED_WHOLE_CONFIG in cfg.degraded_sections:
         logger.warning(
             "crew delete: the roster was not readable as a whole, so %r cannot be shown "
             "unclaimed; keeping its crew log",
@@ -366,8 +383,8 @@ async def _remove_member_leftovers(
     """Remove what a deleted crewmate leaves outside its config record. Never raises.
 
     The one teardown both deletes run once the record is gone --
-    ``DELETE /api/agents/{name}`` and ``kirocrew agent delete``: the avatar, the
-    goal check-in schedules (skipped when *crons* is ``None``), its pinned
+    ``DELETE /api/agents/{name}`` and ``kirocrew agent delete``: the avatar, its
+    writing style record, the goal check-in schedules (skipped when *crons* is ``None``), its pinned
     thread's sessions and Bot pause records (skipped when *sessions*, the gateway's
     session manager, is ``None``: only the process that holds the map and the pause
     state in memory may rewrite them), the open sessions its threads still manage
@@ -381,8 +398,8 @@ async def _remove_member_leftovers(
 
     Every step runs whatever the one before it did. Returns one
     ``(outcome, kind, detail)`` per thing touched: *outcome* is ``"removed"``,
-    ``"kept"`` (a worktree :func:`remove_crewmate_worktrees` keeps on purpose) or
-    ``"failed"``; *kind* is ``"avatar"``, ``"goal check-in"``, ``"thread session"``,
+    ``"kept"`` (a worktree :func:`remove_crewmate_worktrees` keeps on purpose, or a
+    writing style record a claimed slug keeps) or ``"failed"``; *kind* is ``"avatar"``, ``"writing style"``, ``"goal check-in"``, ``"thread session"``,
     ``"pause"``, ``"worktree"`` or ``"private template copy"``; *detail* names the item,
     empty for a failure.
     """
@@ -402,6 +419,46 @@ async def _remove_member_leftovers(
     except Exception:
         logger.warning("crew delete: could not remove the avatar of %r", name, exc_info=True)
         report.append(("failed", "avatar", ""))
+
+    # The writing style holds text the owner wrote, so unlike the rules and goals
+    # records it does not outlive the Bot; a slug another live crew still derives
+    # keeps it, and so does a Bot list read with its rows discarded, and a record kept
+    # is reported kept. The check and the delete share one hold of the record's write
+    # lock, so a save in this process for a Bot that takes the slug meanwhile is never the
+    # record removed. The lock is per process, so it does not cover a gateway save during
+    # `kirocrew agent delete` (RFC 5.7).
+    def _writing_style(slug: str) -> str | None:
+        """``removed``, ``kept``, ``""`` for no record, or ``None`` when the step failed."""
+        from kiro_crew import member_writing_style as style_mod
+
+        try:
+            with style_mod.writing_style_locked():
+                if _member_slug_is_claimed(slug, require_clean_roster=True):
+                    return "kept" if style_mod.writing_style_on_disk(slug) else ""
+                return "removed" if style_mod.delete_writing_style(slug) else ""
+        except Exception:
+            logger.warning(
+                "crew delete: could not remove the writing style of %r", name, exc_info=True
+            )
+            return None
+
+    from kiro_crew.member_writing_style import writing_style_change
+    from kiro_crew.members import member_slug
+
+    style_step: str | None = None
+    try:
+        style_slug = member_slug(name, cfg)
+    except Exception:
+        logger.warning("crew delete: the writing style of %r has no slug", name, exc_info=True)
+    else:
+        # Marked on the event loop, around the whole thread hop, as the owner routes do:
+        # a rewrite's check on the loop sees the change before its file I/O starts.
+        with writing_style_change(style_slug):
+            style_step = await _drained_to_thread(_writing_style, style_slug)
+    if style_step is None:
+        report.append(("failed", "writing style", ""))
+    elif style_step:
+        report.append((style_step, "writing style", ""))
     if crons is not None:
         jobs = await _remove_goal_check_ins(crons, name, cfg, actor)
         if jobs is None:

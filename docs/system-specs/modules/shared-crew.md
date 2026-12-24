@@ -357,7 +357,12 @@ The one name shown for the owner is `owner.owner_name`, read from caches only
 
 It labels the owner's local principals (`identity.local_operator_principal`, the
 owner's subjects only) and the mode route's `owner_label`, so the Sessions creator
-filter and the host sandbox line show the same name. A host name such as an EC2
+filter and the host sandbox line show the same name. Step 3 reads the login under
+`access_set`'s lock, which a writer holds across a disk write, so a check that must
+not wait on the event loop builds the owner's principal and its operator ids
+(`crew_mode.operator_ids`) off the loop first. It hands those ids to
+`crew_mode.others_observed` (`known_operator_ids`, through
+`memory_changes.crew_is_shared_strict`), which then labels no one. A host name such as an EC2
 private DNS name names no one, so while the label is only step 4 the mode route
 says so (`owner_label_is_machine`) with the owner's principal ids (`owner_ids`,
 `owner.owner_principal_ids`, sent only then), and the browser reads the owner as
