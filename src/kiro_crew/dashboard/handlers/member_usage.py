@@ -14,6 +14,12 @@ nothing measured is ``None`` (the page reads "Not reported"), never ``0``. The s
 rows are also summed per model, keyed by the canonical id the usage series uses. Worker
 session keys are read from the fold STATE, never from its render, and neither they
 nor job ids leave this module.
+
+The credits of the sub-agent runs those sessions start are a separate figure,
+``subagent_credits``, beside the others and never in them: a sub-agent row counts
+when its ``root_session_key`` (the session its run tree started from) is the thread
+slot or a worker session. A row written before the rows carried that key counts for
+no Bot.
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ from kiro_crew.dashboard.handlers.usage import (
     _parse_row_ts,
     _shards_in_window,
     _usage_number,
+    is_session_slot,
 )
 from kiro_crew.dashboard.handlers.usage_series import _add, _report_cell, _str_field
 from kiro_crew.jsonl_util import bounded_records
@@ -77,12 +84,31 @@ def _partial(state: dict[str, Any]) -> bool:
     )
 
 
+def _started_by(row: dict[str, Any], slots: set[str]) -> bool:
+    """Whether *row* is a sub-agent's whose run tree started in one of *slots*.
+
+    The writer stamps ``root_session_key`` on a sub-agent row only, so a nested run
+    names the top session, never the run that spawned it. A row with no stamp, or
+    one stamped with a session that is not in *slots*, is not the Bot's.
+    """
+    slot = str(row.get("slot") or "")
+    root = row.get("root_session_key")
+    return (
+        bool(slot)
+        and not is_session_slot(slot)
+        and isinstance(root, str)
+        and members_mod._slot_part(root) in slots
+    )
+
+
 def _sum_rows(
     slots: set[str], jobs: set[str], since: float, days: int
-) -> tuple[dict[str, float], dict[str, dict[str, float]], float | None]:
+) -> tuple[dict[str, float], dict[str, dict[str, float]], float | None, dict[str, float] | None]:
     """The period sums of the token rows whose slot is in *slots* or that ran *jobs*,
-    the same rows' credits and cost per canonical model id, and the epoch of the
-    newest of those rows (``None`` with none). FILE I/O.
+    the same rows' credits and cost per canonical model id, the epoch of the
+    newest of those rows (``None`` with none), and the credits and cost of the
+    sub-agent rows started in *slots* (:func:`_started_by`; ``None`` with none),
+    which no other figure counts. FILE I/O.
 
     A job's row is keyed ``cron:<id>`` or ``cron:<id>:<run or agent>``, or is a reply
     whose ``transcript`` is such a key. A row matching several counts once. Newest
@@ -98,6 +124,7 @@ def _sum_rows(
     sums = dict.fromkeys(_SUMMED, 0.0)
     by_model: dict[str, dict[str, float]] = {}
     newest: float | None = None
+    subagents: dict[str, float] | None = None
     for path in _shards_in_window(days):
         try:
             with path.open("rb") as fh:
@@ -109,14 +136,22 @@ def _sum_rows(
                     if not isinstance(row, dict) or row.get("_type") != "tokens":
                         continue
                     slot = members_mod._slot_part(str(row.get("slot") or ""))
-                    if not (
+                    own = (
                         slot in slots
                         or ran_a_job(slot)
                         or ran_a_job(str(row.get("transcript") or ""))
-                    ):
+                    )
+                    if not own and not _started_by(row, slots):
                         continue
                     ts = _parse_row_ts(str(row.get("ts") or ""))
                     if ts is None or ts < since:
+                        continue
+                    if not own:
+                        subagents = subagents or {"credits": 0.0, "cost": 0.0}
+                        for name in subagents:
+                            value = _usage_number(row.get(name))
+                            if value is not None and value > 0:
+                                subagents[name] = _add(subagents[name], value)
                         continue
                     newest = ts if newest is None else max(newest, ts)
                     model = model_registry.canonicalize_for_provider(
@@ -131,7 +166,7 @@ def _sum_rows(
                                 model_sums[name] = _add(model_sums[name], value)
         except (OSError, UnicodeDecodeError):
             continue
-    return sums, by_model, newest
+    return sums, by_model, newest, subagents
 
 
 def usage_figures(sums: dict[str, float]) -> dict[str, Any]:
@@ -139,6 +174,18 @@ def usage_figures(sums: dict[str, float]) -> dict[str, Any]:
     cell = _report_cell("", [sums["credits"], sums["cost"], 0, 0])
     counts = {name: int(sums[name]) or None for name in _SUMMED if name not in cell}
     return {"credits": cell["credits"], "cost": cell["cost"], **counts}
+
+
+def subagent_credits(sums: dict[str, float] | None) -> float | None:
+    """The credits the Bot's sub-agent runs spent, when a counted row reported some.
+
+    ``None`` (the card shows no row) unless a counted stamped row reported a
+    positive credit charge: a zero row can be a run that ended with no usage
+    event, which measured nothing, and dollar-only billing has no credits.
+    """
+    if sums is None or sums["credits"] <= 0:
+        return None
+    return _report_cell("", [sums["credits"], sums["cost"], 0, 0])["credits"]
 
 
 def model_figures(by_model: dict[str, dict[str, float]]) -> list[dict[str, Any]]:
@@ -170,6 +217,7 @@ def read_usage(cfg: KiroCrewConfig, slug: str, member: str, days: int) -> dict[s
     ``partial`` when the fold dropped rows or the job store is present but unusable.
     ``last_used`` is the newest counted row's time as a UTC ISO string, ``None``
     when the period counts no row; ``models`` is :func:`model_figures`, ``[]`` then.
+    ``subagent_credits`` is :func:`subagent_credits`: no other figure counts those rows.
     """
     from kiro_crew.crew_log import projection, slot_prime
     from kiro_crew.crew_log.projection_catalogue import WORKSTREAMS_FOLD_NAME
@@ -197,13 +245,14 @@ def read_usage(cfg: KiroCrewConfig, slug: str, member: str, days: int) -> dict[s
         slots.update(members_mod._slot_part(key) for key in _workstreams_bound_tasks(state))
         jobs, jobs_read = member_job_ids_from_disk(cfg.agents[member].member_id)
         since = max(_period_start(days, time.time()), bound_at)
-        sums, by_model, newest = _sum_rows(slots, jobs, since, days)
+        sums, by_model, newest, subagents = _sum_rows(slots, jobs, since, days)
         partial = _partial(state) or not jobs_read
         last_used = None if newest is None else datetime.fromtimestamp(newest, timezone.utc)
         return {
             "status": "reported",
             "partial": partial,
             **usage_figures(sums),
+            "subagent_credits": subagent_credits(subagents),
             "last_used": last_used and last_used.isoformat(),
             "models": model_figures(by_model),
         }
